@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net"
-	"sync"
 	"time"
 
 	"liaotian/internal/auth"
@@ -15,16 +14,14 @@ import (
 )
 
 type UDPServer struct {
-	addr        string
-	conn        *net.UDPConn
-	authManager *auth.AuthManager
-	sessionMgr  *session.Manager
-	messageBus  *messagebus.MessageBus
-	heartbeatMgr *heartbeat.HeartbeatManager
-	logger      *persistence.MessageLogger
-	stopChan    chan struct{}
-
-	addrToSession sync.Map
+	addr          string
+	conn          *net.UDPConn
+	authManager   *auth.AuthManager
+	sessionMgr    *session.Manager
+	messageBus    *messagebus.MessageBus
+	heartbeatMgr  *heartbeat.HeartbeatManager
+	logger        *persistence.MessageLogger
+	stopChan      chan struct{}
 }
 
 func NewUDPServer(
@@ -109,20 +106,9 @@ func (s *UDPServer) handlePacket(data []byte, clientAddr *net.UDPAddr) {
 		return
 	}
 
-	addrKey := clientAddr.String()
+	sess := s.sessionMgr.GetOrCreateUDP(clientAddr)
 
-	var sess *session.Session
-	if sessVal, ok := s.addrToSession.Load(addrKey); ok {
-		sess = sessVal.(*session.Session)
-	} else {
-		sess = &session.Session{
-			ConnType:      session.ConnTypeUDP,
-			UDPAddr:       clientAddr,
-			ConnectedAt:   time.Now(),
-			LastHeartbeat: time.Now(),
-		}
-		s.sessionMgr.Add(sess)
-		s.addrToSession.Store(addrKey, sess)
+	if !sess.IsAuthenticated {
 		fmt.Printf("[UDP] New connection from %s, session: %s\n", clientAddr, sess.SessionID)
 	}
 
@@ -363,7 +349,6 @@ func (s *UDPServer) handleDisconnect(sess *session.Session, reason string) {
 		fmt.Printf("[UDP] Session %s disconnected: %s\n", sess.SessionID, reason)
 	}
 
-	s.addrToSession.Delete(sess.UDPAddr.String())
 	s.sessionMgr.Remove(sess.SessionID)
 }
 

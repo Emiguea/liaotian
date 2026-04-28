@@ -16,22 +16,24 @@ const (
 )
 
 type Session struct {
-	SessionID     string
-	UserID        string
-	Username      string
-	Conn          net.Conn
-	ConnType      ConnType
-	UDPAddr       *net.UDPAddr
-	Codec         *protocol.Codec
-	LastHeartbeat time.Time
-	ConnectedAt   time.Time
-	IsAuthenticated bool
+	SessionID         string
+	UserID            string
+	Username          string
+	Conn              net.Conn
+	ConnType          ConnType
+	UDPAddr           *net.UDPAddr
+	Codec             *protocol.Codec
+	LastHeartbeat     time.Time
+	ConnectedAt       time.Time
+	IsAuthenticated   bool
 }
 
 type Manager struct {
+	mu                 sync.Mutex
 	sessionsByID       sync.Map
 	sessionsByUserID   sync.Map
 	sessionsByUsername sync.Map
+	sessionsByUDPAddr  sync.Map
 }
 
 func NewManager() *Manager {
@@ -52,6 +54,9 @@ func randomString(n int) string {
 }
 
 func (m *Manager) Add(session *Session) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if session.SessionID == "" {
 		session.SessionID = generateSessionID()
 	}
@@ -63,9 +68,15 @@ func (m *Manager) Add(session *Session) {
 	if session.Username != "" {
 		m.sessionsByUsername.Store(session.Username, session)
 	}
+	if session.ConnType == ConnTypeUDP && session.UDPAddr != nil {
+		m.sessionsByUDPAddr.Store(session.UDPAddr.String(), session)
+	}
 }
 
 func (m *Manager) Remove(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if session, ok := m.sessionsByID.Load(sessionID); ok {
 		s := session.(*Session)
 		m.sessionsByID.Delete(sessionID)
@@ -74,6 +85,9 @@ func (m *Manager) Remove(sessionID string) {
 		}
 		if s.Username != "" {
 			m.sessionsByUsername.Delete(s.Username)
+		}
+		if s.ConnType == ConnTypeUDP && s.UDPAddr != nil {
+			m.sessionsByUDPAddr.Delete(s.UDPAddr.String())
 		}
 	}
 }
@@ -99,7 +113,17 @@ func (m *Manager) GetByUsername(username string) (*Session, bool) {
 	return nil, false
 }
 
+func (m *Manager) GetByUDPAddr(addr string) (*Session, bool) {
+	if session, ok := m.sessionsByUDPAddr.Load(addr); ok {
+		return session.(*Session), true
+	}
+	return nil, false
+}
+
 func (m *Manager) Authenticate(sessionID, userID, username string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
 	if session, ok := m.sessionsByID.Load(sessionID); ok {
 		s := session.(*Session)
 		s.UserID = userID
@@ -191,4 +215,32 @@ func (m *Manager) SendToUser(username string, msg *protocol.Message) bool {
 		}
 	}
 	return false
+}
+
+func (m *Manager) GetOrCreateUDP(udpAddr *net.UDPAddr) *Session {
+	addrKey := udpAddr.String()
+
+	if sess, ok := m.GetByUDPAddr(addrKey); ok {
+		return sess
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if sess, ok := m.sessionsByUDPAddr.Load(addrKey); ok {
+		return sess.(*Session)
+	}
+
+	sess := &Session{
+		ConnType:      ConnTypeUDP,
+		UDPAddr:       udpAddr,
+		ConnectedAt:   time.Now(),
+		LastHeartbeat: time.Now(),
+	}
+	sess.SessionID = generateSessionID()
+
+	m.sessionsByID.Store(sess.SessionID, sess)
+	m.sessionsByUDPAddr.Store(addrKey, sess)
+
+	return sess
 }
